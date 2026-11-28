@@ -2,7 +2,8 @@
 
 > 🇧🇷 [Leia esta documentação em português](README_pt-BR.md) · 🇪🇸 Estás leyendo la versión en español.
 
-Instalador **transparente y auditable** que deja un equipo Windows listo para usar
+Instalador **transparente y auditable** que deja un equipo Windows —o Linux
+(Ubuntu / Debian), [ver abajo](#en-linux-ubuntu--debian)— listo para usar
 **QGIS** con **Claude AI** vía el Model Context Protocol (MCP): instala lo que
 falte, lo configura y **comprueba que el servidor MCP responde** antes de decir
 que terminó.
@@ -40,6 +41,39 @@ propio y lanza `etl_installer.py`.
 ```bash
 python etl_installer.py
 ```
+
+### En Linux (Ubuntu / Debian)
+
+Soporte nuevo (posterior a la 2.1.0, aún sin release). Hace falta `python3`
+(sirve el del sistema, 3.10 o superior), `gpg` y `sudo` para los pasos 1 y 2.
+
+```bash
+git clone https://github.com/lefcgis/qgis-mcp-installer
+cd qgis-mcp-installer
+python3 etl_installer.py --dry-run     # primero mira el plan: no toca nada
+python3 etl_installer.py
+```
+
+Qué cambia respecto a Windows:
+
+- **Pasos 1 y 2 con `apt`**, desde los repositorios oficiales de Anthropic
+  (Claude Desktop, beta para Ubuntu 22.04+ / Debian 12+) y de qgis.org (pista
+  LTR). Antes de registrar cada repositorio se comprueba que su clave tenga la
+  **huella GPG** fijada en `manifest.py`. Los pasos 3 a 7 son los mismos.
+- **`apt` no permite dos QGIS a la vez.** Si ya tienes otro (por ejemplo el 3.34
+  que trae Ubuntu 24.04), instalar la 3.44 LTR lo **reemplaza**: el instalador
+  pregunta antes y, en modo no interactivo, solo lo hace con
+  `--force-install qgis`. Si ya hay configurado un repositorio de qgis.org de
+  otra pista (la 4.x, nightly…), se detiene sin tocarlo.
+- **Dónde queda cada cosa:** el plugin en
+  `~/.local/share/QGIS/QGIS3/profiles/<perfil>/python/plugins/` y la
+  configuración en `~/.config/Claude/claude_desktop_config.json`.
+- **Sin `sudo`:** instala Claude Desktop y QGIS 3.44 LTR a mano y ejecuta
+  `python3 etl_installer.py --steps 3-7`.
+
+No cubre: QGIS de Flatpak, Snap o conda (usan otra carpeta de perfil),
+distribuciones que no derivan de Debian, ni QGIS en arm64 (qgis.org solo publica
+amd64). Qué se probó y qué no: [`TESTING.md`](TESTING.md).
 
 ## Qué hace (6 pasos + verificación)
 
@@ -132,7 +166,7 @@ python etl_installer.py --profile trabajo
 # Otro fork del plugin
 python etl_installer.py --plugin-url "https://github.com/<USUARIO>/qgis-mcp/archive/refs/heads/main.zip"
 
-# Idioma (por defecto detecta el de Windows): es | pt
+# Idioma (por defecto detecta el del sistema): es | pt
 python etl_installer.py --lang pt
 
 # Quitar el plugin y la entrada de Claude (no desinstala Claude ni QGIS)
@@ -216,8 +250,8 @@ qgis-mcp-installer/
 ├── messages.py              textos en español y portugués
 ├── instalar.cmd             arranque sin Python ni .exe
 ├── build_exe.py             empaqueta el .exe con PyInstaller (sin ofuscar)
-├── tests/                   pruebas unitarias
-├── .github/workflows/       CI (pruebas en Windows limpio) y release
+├── tests/                   pruebas unitarias (test_linux.py: soporte de Linux)
+├── .github/workflows/       CI (pruebas en Windows y Ubuntu limpios) y release
 ├── TESTING.md               cómo probarlo en un equipo nuevo
 ├── CHANGELOG.md             cambios por versión
 ├── SIGNING.md  sign.ps1     firma de código

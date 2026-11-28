@@ -5,15 +5,19 @@ Todo lo que el instalador descarga o ejecuta está declarado AQUÍ, en claro y
 auditable. No hay URLs ocultas ni lógica de descarga en otros módulos: si
 quieres saber qué toca la red este instalador, este archivo lo dice todo.
 
-Estrategia de integridad (Windows-first):
-  1. Firma Authenticode  -> comprobación PRIMARIA para instaladores que suben de
-     versión solos (Claude, QGIS, OSGeo4W). Se verifica que el binario esté
-     firmado, con firma válida y por el publisher esperado.
+Estrategia de integridad:
+  1. Firma Authenticode  -> (Windows) comprobación PRIMARIA para instaladores
+     que suben de versión solos (Claude, QGIS, OSGeo4W). Se verifica que el
+     binario esté firmado, con firma válida y por el publisher esperado.
   2. SHA-256 fijado       -> comprobación PRIMARIA para artefactos de versión
      fija (uv). Si `sha256` no es None, el archivo debe coincidir exactamente.
-  3. Tamaño esperado      -> chequeo de cordura barato (detecta 404/HTML/cortes).
+  3. Huella GPG fijada    -> (Linux) las claves de los repositorios apt de
+     Anthropic y de QGIS deben tener EXACTAMENTE la huella declarada aquí; los
+     paquetes los verifica después el propio apt con esa clave.
+  4. Tamaño esperado      -> chequeo de cordura barato (detecta 404/HTML/cortes).
 
-Verificado el 2026-11-18 con peticiones reales a los servidores oficiales.
+Windows: verificado el 2026-11-18 con peticiones reales a los servidores
+oficiales. Linux: ver la sección «Linux (Ubuntu / Debian)» al final.
 """
 
 from __future__ import annotations
@@ -33,6 +37,8 @@ class Download:
     expected_publisher_contains: str | None = None
     # Hash fijado. None = confiar en la firma (instaladores que suben de versión).
     sha256: str | None = None
+    # Huella GPG (40 hex) que debe tener la clave descargada. None = no es una clave.
+    gpg_fingerprint: str | None = None
     # Chequeo de cordura de tamaño (bytes). Tolerancia amplia por defecto.
     expected_size: int | None = None
     # False = volver a descargar siempre (URLs "latest" o ramas que cambian).
@@ -253,8 +259,92 @@ SERVER_MODULE = "qgis_mcp.server"
 # Nombre de la entrada en mcpServers de claude_desktop_config.json.
 MCP_SERVER_NAME = "qgis"
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Linux (Ubuntu / Debian)
+#
+# En Linux los pasos 1 y 2 NO descargan instaladores: registran el repositorio
+# apt oficial de cada proyecto e instalan con apt-get, que es la vía que
+# documentan Anthropic y QGIS. Aquí está todo lo que se escribe en /etc y de
+# dónde sale. Los pasos 3 a 7 son los mismos que en Windows, con el `uv` de
+# Linux.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Paso 3 — uv para Linux (glibc). Los hashes son los que publica el propio
+# release (uv-<arq>-unknown-linux-gnu.tar.gz.sha256), leídos el 2026-11-28.
+UV_LINUX: dict[str, Download] = {
+    arch: Download(
+        key=f"uv_linux_{arch}",
+        name=f"uv {UV_VERSION} (gestor de entornos Python, Linux {arch})",
+        url=(
+            f"https://github.com/astral-sh/uv/releases/download/{UV_VERSION}/"
+            f"uv-{arch}-unknown-linux-gnu.tar.gz"
+        ),
+        filename=f"uv-{UV_VERSION}-{arch}-unknown-linux-gnu.tar.gz",
+        sha256=sha,
+        notes="tar.gz con uv y uvx. Se extrae en <raíz>/tools/uv; no toca el PATH.",
+    )
+    for arch, sha in (
+        ("x86_64", "c5221ff41b7892bfc223543883600125f6a47fe845093e0f5bdff4f359196d83"),
+        ("aarch64", "71279f8d3c67241e807b9d8db872d1bf541579fb9f08b7d1eb1682196d1e57dc"),
+    )
+}
+
+# Paso 1 — Claude Desktop para Linux (beta oficial; Ubuntu 22.04+ / Debian 12+,
+# amd64 y arm64). Clave, huella, línea del repositorio y paquete tal como los
+# documenta Anthropic en CLAUDE_LINUX_DOCS (leído el 2026-11-28). En Linux la
+# aplicación no se actualiza sola: las versiones nuevas llegan con apt upgrade.
+CLAUDE_LINUX_DOCS = "https://code.claude.com/docs/en/desktop-linux"
+CLAUDE_APT_PACKAGE = "claude-desktop"
+CLAUDE_APT_ARCHS = ("amd64", "arm64")
+CLAUDE_APT_KEYRING = "/usr/share/keyrings/claude-desktop-archive-keyring.asc"
+CLAUDE_APT_LIST = "/etc/apt/sources.list.d/claude-desktop.list"
+CLAUDE_APT_LINE = (
+    f"deb [arch=amd64,arm64 signed-by={CLAUDE_APT_KEYRING}] "
+    "https://downloads.claude.ai/claude-desktop/apt/stable stable main"
+)
+CLAUDE_APT_KEY = Download(
+    key="claude_apt_key",
+    name="Clave de firma del repositorio apt de Claude Desktop",
+    url="https://downloads.claude.ai/claude-desktop/key.asc",
+    filename="claude-desktop-archive-keyring.asc",
+    gpg_fingerprint="31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE",
+    cache=False,
+    notes="Se instala en CLAUDE_APT_KEYRING solo si la huella coincide.",
+)
+
+# Paso 2 — QGIS 3.44 LTR desde el repositorio apt de qgis.org (pista «Long Term
+# Release»). Clave, huella y formato del archivo .sources tal como los documenta
+# QGIS_LINUX_DOCS (leído el 2026-11-28). El repositorio solo publica amd64.
+# OJO: la clave de qgis.org caduca el 2027-08-08; cuando la roten habrá que
+# actualizar la huella.
+QGIS_LINUX_DOCS = "https://qgis.org/resources/installation-guide/"
+QGIS_APT_ARCH = "amd64"
+QGIS_APT_KEYRING = "/etc/apt/keyrings/qgis-archive-keyring.gpg"
+QGIS_APT_SOURCES = "/etc/apt/sources.list.d/qgis.sources"
+QGIS_APT_REPOS = {
+    "ubuntu": "https://qgis.org/ubuntu-ltr",
+    "debian": "https://qgis.org/debian-ltr",
+}
+# Versiones para las que qgis.org publica paquetes (tabla de la guía oficial).
+# Con otra versión el instalador avisa y lo intenta igual: apt dirá si no existe.
+QGIS_APT_SUITES = {
+    "ubuntu": ("jammy", "noble", "plucky", "questing", "resolute"),
+    "debian": ("bookworm", "trixie"),
+}
+# Los dos paquetes que indica la guía oficial («apt install qgis qgis-plugin-grass»).
+QGIS_APT_PACKAGES = ("qgis", "qgis-plugin-grass")
+QGIS_APT_KEY = Download(
+    key="qgis_apt_key",
+    name="Clave de firma del repositorio apt de QGIS",
+    url="https://download.qgis.org/downloads/qgis-archive-keyring.gpg",
+    filename="qgis-archive-keyring.gpg",
+    gpg_fingerprint="2D7E3441A707FDB3E7059441D155B8E6A419C5BE",
+    cache=False,
+    notes="Se instala en QGIS_APT_KEYRING solo si la huella coincide.",
+)
+
 DOWNLOADS: dict[str, Download] = {
     d.key: d
     for d in (CLAUDE_SETUP, QGIS_LTR, OSGEO4W_SETUP, UV, PLUGIN_FORK,
-              PLUGIN_UPSTREAM)
+              PLUGIN_UPSTREAM, *UV_LINUX.values(), CLAUDE_APT_KEY, QGIS_APT_KEY)
 }

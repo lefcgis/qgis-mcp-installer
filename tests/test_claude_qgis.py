@@ -23,6 +23,20 @@ sys.path.insert(0, str(ROOT))
 import etl_installer as etl  # noqa: E402
 import manifest  # noqa: E402
 
+# Estas pruebas cubren la lógica de Windows y tienen que pasar en cualquier
+# sistema: se fija la plataforma para que en Linux no tomen la rama de Linux
+# (esa se prueba en tests/test_linux.py).
+_PLATAFORMA = mock.patch.object(etl, "IS_LINUX", False)
+
+
+def setUpModule():
+    _PLATAFORMA.start()
+
+
+def tearDownModule():
+    _PLATAFORMA.stop()
+
+
 FEED_CLAUDE = (
     "﻿A08B1434D6886ACC997A9EDD12D53D71835E2A21 AnthropicClaude-6.6395.1-full.nupkg 273966483\n"
     "B08B1434D6886ACC997A9EDD12D53D71835E2A21 AnthropicClaude-6.6395.1-delta.nupkg 1000\n"

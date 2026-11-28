@@ -4,6 +4,7 @@ name: ci
 # configurado): pruebas unitarias, plan en seco, y una instalación REAL de los
 # pasos 3 a 7 con las tres formas de arranque (código fuente, .exe, instalar.cmd).
 # El paso 7 arranca el servidor MCP y exige que responda.
+# El job test-linux hace lo mismo en Ubuntu 22.04 y 24.04 desde el código fuente.
 on:
   push:
     branches: [main]
@@ -11,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       full:
-        description: "Instalación completa: también QGIS sin administrador (~15 min)"
+        description: "Instalación completa: QGIS sin admin en Windows; Claude y QGIS con apt en Ubuntu"
         type: boolean
         default: false
 
@@ -87,6 +88,88 @@ jobs:
         with:
           name: logs-ci
           path: ci-logs/
+          if-no-files-found: ignore
+
+  # Lo mismo en Ubuntu limpio, con el python3 que trae el sistema (3.10 en
+  # 22.04, 3.12 en 24.04): pruebas, plan en seco e instalación REAL de los pasos
+  # 3 a 7. HOME apunta a una carpeta temporal para partir sin perfil de QGIS ni
+  # configuración de Claude.
+  test-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pruebas unitarias
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Plan en seco (es y pt)
+        run: |
+          python3 etl_installer.py --non-interactive --dry-run --force-install claude,qgis --lang es
+          python3 etl_installer.py --non-interactive --dry-run --force-install claude,qgis --lang pt
+
+      - name: Instalación real, pasos 3-7 (dos veces, debe ser idempotente)
+        run: |
+          export HOME="$RUNNER_TEMP/home" && mkdir -p "$HOME"
+          for i in 1 2; do
+            python3 etl_installer.py --non-interactive --base-dir "$RUNNER_TEMP/qm run" --steps 3-7 --assume-installed claude,qgis
+          done
+          test -f "$HOME/.config/Claude/claude_desktop_config.json"
+          test -f "$HOME/.local/share/QGIS/QGIS3/profiles/default/python/plugins/qgis_mcp_plugin/metadata.txt"
+
+      - name: Desinstalar
+        run: |
+          export HOME="$RUNNER_TEMP/home"
+          python3 etl_installer.py --non-interactive --base-dir "$RUNNER_TEMP/qm run" --uninstall
+          test ! -e "$HOME/.local/share/QGIS/QGIS3/profiles/default/python/plugins/qgis_mcp_plugin"
+
+      - name: Guardar los logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-linux-${{ matrix.os }}
+          path: ${{ runner.temp }}/qm run/logs/
+          if-no-files-found: ignore
+
+  # Instalación completa en Ubuntu: Claude Desktop y QGIS 3.44 LTR con apt desde
+  # los repositorios oficiales (el runner tiene sudo sin contraseña). Tarda y
+  # descarga más de 1 GB, así que solo corre a pedido (Run workflow -> full).
+  full-linux:
+    if: github.event_name == 'workflow_dispatch' && inputs.full
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # Las imágenes del runner pueden traer paquetes de GIS de otros orígenes
+      # (ubuntugis, PostGIS…); se muestra lo que hay para leer bien un fallo.
+      - name: Estado inicial
+        run: |
+          dpkg -l | grep -E "qgis|claude-desktop" || true
+          grep -rl "qgis.org" /etc/apt/sources.list /etc/apt/sources.list.d/ || true
+
+      - name: Instalación completa, pasos 1-7
+        run: python3 etl_installer.py --non-interactive --base-dir "$RUNNER_TEMP/qm" --steps 1-7
+
+      - name: Lo instalado es lo pedido
+        run: |
+          dpkg-query -W claude-desktop qgis
+          dpkg-query -W -f='${Version}\n' qgis | grep -E '(^|:)3\.44\.'
+          QT_QPA_PLATFORM=offscreen qgis --version
+
+      - name: Guardar los logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-full-linux-${{ matrix.os }}
+          path: ${{ runner.temp }}/qm/logs/
           if-no-files-found: ignore
 
   # Instalación completa de QGIS sin administrador. Tarda y descarga ~0.7 GB,

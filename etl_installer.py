@@ -3,8 +3,11 @@
 QGIS MCP — Instalador ETL (Extract · Transform · Load)
 ======================================================
 
-Aprovisiona de cero un equipo Windows para usar QGIS con Claude AI vía el
-Model Context Protocol, en 6 pasos + una verificación final:
+Aprovisiona de cero un equipo Windows —o Linux (Ubuntu / Debian)— para usar
+QGIS con Claude AI vía el Model Context Protocol, en 6 pasos + una verificación
+final. Lo que sigue describe Windows; en Linux los pasos 1 y 2 instalan con apt
+desde los repositorios oficiales de Anthropic y de qgis.org (clave verificada
+por huella GPG) y los pasos 3 a 7 son los mismos:
 
     1. Claude Desktop         (detecta; si falta, instala el Setup.exe oficial
                                por usuario —sin admin— y lo deja en la última
@@ -59,6 +62,8 @@ import shutil
 import socket
 import subprocess
 import sys
+import tarfile
+import tempfile
 import threading
 import time
 import urllib.error
@@ -73,6 +78,7 @@ from messages import MSG
 __version__ = "2.1.0"
 
 IS_WIN = sys.platform == "win32"
+IS_LINUX = sys.platform.startswith("linux")
 FROZEN = bool(getattr(sys, "frozen", False))
 ALL_STEPS = (1, 2, 3, 4, 5, 6, 7)
 YES = ("s", "si", "sí", "sim", "y", "yes")
@@ -236,6 +242,26 @@ def _local_appdata() -> Path:
     return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
 
 
+def _xdg(var: str, default: str) -> Path:
+    """Carpeta XDG (Linux): la variable si es una ruta absoluta; si no, ~/default."""
+    val = os.environ.get(var, "")
+    return Path(val) if val and os.path.isabs(val) else Path.home() / default
+
+
+def qgis_data_root() -> Path:
+    """Carpeta donde QGIS guarda QGIS3/ y QGIS4/ (perfiles, plugins, INI)."""
+    if IS_LINUX:
+        return _xdg("XDG_DATA_HOME", ".local/share") / "QGIS"
+    return _appdata() / "QGIS"
+
+
+def claude_config_dir() -> Path:
+    """Carpeta de configuración de Claude Desktop."""
+    if IS_LINUX:
+        return _xdg("XDG_CONFIG_HOME", ".config") / "Claude"
+    return _appdata() / "Claude"
+
+
 @dataclass
 class Config:
     base_dir: Path            # raíz elegida por el usuario para todo
@@ -310,7 +336,9 @@ class Config:
         archivo de configuración.
         """
         name = "claude_desktop_config.json"
-        paths = [_appdata() / "Claude" / name]
+        if IS_LINUX:  # una sola ubicación: ~/.config/Claude
+            return [claude_config_dir() / name]
+        paths = [claude_config_dir() / name]
         local = _local_appdata()
         packages = local / "Packages"
         if packages.is_dir():
@@ -340,7 +368,7 @@ class Config:
         QGIS4) más la de la versión detectada o instalada en el paso 2. Así el
         plugin aparece sea cual sea el QGIS que la persona abra.
         """
-        base = _appdata() / "QGIS"
+        base = qgis_data_root()
         majors = [m for m in ("3", "4") if (base / f"QGIS{m}").is_dir()]
         vt = _version_tuple(self.qgis_version)
         if vt and str(vt[0]) in ("3", "4") and str(vt[0]) not in majors:
@@ -527,6 +555,165 @@ def _is_admin() -> bool:
         return False
 
 
+def _capture(cmd: list, timeout: int = 60,
+             env: dict[str, str] | None = None) -> tuple[int, str]:
+    """Ejecuta un programa corto y devuelve (rc, stdout). rc=-1 si no arrancó."""
+    try:
+        out = subprocess.run([str(c) for c in cmd], capture_output=True,
+                             timeout=timeout, stdin=subprocess.DEVNULL, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return -1, ""
+    return out.returncode, _decode(out.stdout)
+
+
+def parse_os_release(text: str) -> dict[str, str]:
+    """/etc/os-release como diccionario (sin comillas)."""
+    info: dict[str, str] = {}
+    for line in text.splitlines():
+        key, sep, val = line.strip().partition("=")
+        if sep and key and not key.startswith("#"):
+            info[key] = val.strip().strip('"').strip("'")
+    return info
+
+
+def distro_family(info: dict[str, str]) -> tuple[str | None, str | None]:
+    """('ubuntu' | 'debian' | None, nombre en clave) a partir de os-release.
+
+    Las derivadas (Linux Mint, Pop!_OS…) declaran la versión de Ubuntu o Debian
+    sobre la que están hechas: es la que entienden los repositorios apt.
+    """
+    ident = info.get("ID", "").lower()
+    like = info.get("ID_LIKE", "").lower().split()
+    if info.get("UBUNTU_CODENAME") or ident == "ubuntu":
+        return "ubuntu", info.get("UBUNTU_CODENAME") or info.get("VERSION_CODENAME")
+    if ident == "debian" or "debian" in like:
+        return "debian", info.get("DEBIAN_CODENAME") or info.get("VERSION_CODENAME")
+    return None, None
+
+
+def linux_distro() -> tuple[str | None, str | None, str]:
+    """(familia, nombre en clave, ID) de esta máquina."""
+    try:
+        info = parse_os_release(Path("/etc/os-release").read_text(
+            encoding="utf-8", errors="replace"))
+    except OSError:
+        info = {}
+    family, codename = distro_family(info)
+    return family, codename, info.get("ID", "?")
+
+
+def _dpkg_arch() -> str | None:
+    rc, out = _capture(["dpkg", "--print-architecture"])
+    return out.strip() or None if rc == 0 else None
+
+
+def deb_upstream_version(version: str | None) -> str | None:
+    """«1:3.44.15+40noble» -> «3.44.15» (sin época ni sufijo del paquete)."""
+    m = re.search(r"\d+(?:\.\d+)+", (version or "").split(":", 1)[-1])
+    return m.group(0) if m else None
+
+
+def dpkg_version(package: str) -> str | None:
+    """Versión del paquete si está instalado del todo (estado «ii»), o None."""
+    rc, out = _capture(["dpkg-query", "-W",
+                        "-f=${db:Status-Abbrev}|${Version}", package])
+    status, _, version = out.partition("|")
+    if rc != 0 or not status.startswith("ii"):
+        return None
+    return version.strip() or None
+
+
+def parse_apt_candidate(text: str) -> str | None:
+    """Versión que apt instalaría, de la salida de `apt-cache policy` (LC_ALL=C)."""
+    m = re.search(r"(?m)^\s*Candidate:\s*(\S+)", text)
+    if not m or m.group(1) == "(none)":
+        return None
+    return deb_upstream_version(m.group(1))
+
+
+def apt_candidate(package: str) -> str | None:
+    env = dict(os.environ)
+    env["LC_ALL"] = "C"  # sin esto «Candidate:» sale traducido
+    rc, out = _capture(["apt-cache", "policy", package], env=env)
+    return parse_apt_candidate(out) if rc == 0 else None
+
+
+def _root_prefix(cfg: Config, log: Logger) -> list[str] | None:
+    """Prefijo para ejecutar como root: [] si ya lo es, ['sudo'] si se puede.
+
+    None si no hay forma: sin sudo, o en modo no interactivo con un sudo que
+    pediría contraseña (no hay nadie para escribirla).
+    """
+    if _is_admin():
+        return []
+    sudo = shutil.which("sudo")
+    if not sudo:
+        return None
+    if cfg.non_interactive:
+        rc, _ = _capture([sudo, "-n", "true"], timeout=30)
+        return [sudo, "-n"] if rc == 0 else None
+    log.info(T("apt.sudo"))
+    return [sudo]
+
+
+def _apt_get(prefix: list[str], args: list[str], log: Logger,
+             quiet: bool = False) -> int:
+    """apt-get sin preguntas y en inglés (para que el log se pueda buscar)."""
+    return run([*prefix, "env", "DEBIAN_FRONTEND=noninteractive", "LC_ALL=C",
+                "apt-get", *args], log, quiet=quiet)
+
+
+def _install_root_file(prefix: list[str], src: Path, dest: str, log: Logger) -> bool:
+    """Copia `src` a una ruta del sistema (root, 644), creando la carpeta."""
+    rc = run([*prefix, "install", "-D", "-m", "644", src, dest], log)
+    if rc != 0:
+        log.err(T("apt.cmdfail", cmd=f"install {dest}", rc=rc))
+    return rc == 0
+
+
+def parse_gpg_fingerprints(colons: str) -> list[str]:
+    """Huellas de las claves PRIMARIAS en la salida de `gpg --with-colons`.
+
+    Las subclaves no cuentan: la huella que publican Anthropic y QGIS es la de
+    la clave primaria.
+    """
+    found: list[str] = []
+    primary = False
+    for line in colons.splitlines():
+        fields = line.split(":")
+        if fields[0] == "pub":
+            primary = True
+        elif fields[0] in ("sub", "sec", "ssb"):
+            primary = False
+        elif fields[0] == "fpr" and primary and len(fields) > 9:
+            found.append(fields[9].upper())
+            primary = False
+    return found
+
+
+def verify_gpg_key(path: Path, expected: str | None, log: Logger) -> bool:
+    """La clave descargada contiene UNA clave primaria y es la esperada.
+
+    No la omite --skip-signature: sin esta comprobación, quien controle la red
+    podría hacer que apt confíe en un repositorio ajeno.
+    """
+    if not expected:
+        return True
+    gpg = shutil.which("gpg")
+    if not gpg:
+        log.err(T("gpg.missing"))
+        return False
+    with tempfile.TemporaryDirectory() as home:  # no toca ~/.gnupg
+        rc, out = _capture([gpg, "--homedir", home, "--batch", "--no-tty",
+                            "--with-colons", "--show-keys", path], timeout=120)
+    found = parse_gpg_fingerprints(out)
+    if rc == 0 and found == [expected.upper()]:
+        log.ok(T("gpg.ok", fpr=expected.upper()))
+        return True
+    log.err(T("gpg.bad", e=expected.upper(), a=", ".join(found) or "—"))
+    return False
+
+
 def _version_tuple(v: str | None) -> tuple[int, ...]:
     if not v:
         return ()
@@ -540,6 +727,27 @@ def _version_tuple(v: str | None) -> tuple[int, ...]:
 
 
 QGIS_IMAGE_RE = re.compile(r"^qgis(-[a-z0-9]+)*-bin\.exe$", re.IGNORECASE)
+# Nombre de proceso de QGIS en Linux (/proc/<pid>/comm). `qgis_process` y este
+# instalador no cuentan.
+QGIS_LINUX_COMMS = ("qgis", "qgis.bin", "qgis-ltr")
+
+
+def _linux_procs() -> list[tuple[str, str]]:
+    """(nombre, argv[0]) de cada proceso, leído de /proc. Vacío si no hay /proc."""
+    procs: list[tuple[str, str]] = []
+    try:
+        pids = [d for d in Path("/proc").iterdir() if d.name.isdigit()]
+    except OSError:
+        return procs
+    for d in pids:
+        try:
+            comm = (d / "comm").read_text(encoding="utf-8", errors="replace").strip()
+            argv0 = (d / "cmdline").read_bytes().split(b"\0", 1)[0].decode(
+                "utf-8", errors="replace")
+        except OSError:
+            continue  # el proceso terminó o es de otro usuario
+        procs.append((comm, argv0))
+    return procs
 
 
 def qgis_running() -> bool:
@@ -548,6 +756,8 @@ def qgis_running() -> bool:
     Se compara el nombre exacto del ejecutable: `qgis-mcp-installer.exe` (este
     mismo programa) también empieza por «qgis».
     """
+    if IS_LINUX:
+        return any(comm in QGIS_LINUX_COMMS for comm, _ in _linux_procs())
     if not IS_WIN:
         return False
     try:
@@ -570,6 +780,10 @@ def claude_desktop_running() -> bool:
     Se filtra por ruta: `claude.exe` también es el nombre de Claude Code (CLI),
     que no tiene nada que ver con este instalador.
     """
+    if IS_LINUX:
+        return any(Path(argv0).name == manifest.CLAUDE_APT_PACKAGE
+                   or f"/{manifest.CLAUDE_APT_PACKAGE}/" in argv0
+                   for _, argv0 in _linux_procs())
     if not IS_WIN:
         return False
     rc, out, _ = _ps(
@@ -712,7 +926,8 @@ def fetch_verified(dl: "manifest.Download", cfg: Config, log: Logger) -> Path | 
     if cfg.dry_run:
         return path
     ok = verify_sha256(path, dl.sha256, log) and verify_signature(
-        path, dl.expected_publisher_contains, log, cfg.skip_signature)
+        path, dl.expected_publisher_contains, log, cfg.skip_signature
+    ) and verify_gpg_key(path, dl.gpg_fingerprint, log)
     if not ok:
         try:
             path.unlink()
@@ -796,8 +1011,16 @@ def claude_squirrel_install() -> tuple[str | None, Path | None]:
 def detect_claude() -> tuple[bool, str | None, Path | None]:
     """Busca Claude Desktop: paquete MSIX, instalación por usuario o clásica.
 
-    Si hay varias devuelve la de versión más alta.
+    Si hay varias devuelve la de versión más alta. En Linux: el paquete apt
+    `claude-desktop` o, si no, un `claude-desktop` en el PATH.
     """
+    if IS_LINUX:
+        exe = shutil.which(manifest.CLAUDE_APT_PACKAGE)
+        deb = dpkg_version(manifest.CLAUDE_APT_PACKAGE)
+        if deb:
+            return (True, deb_upstream_version(deb) or deb,
+                    Path(exe or f"/usr/bin/{manifest.CLAUDE_APT_PACKAGE}"))
+        return (True, None, Path(exe)) if exe else (False, None, None)
     cands: list[tuple[tuple[int, ...], str | None, Path | None]] = []
     if IS_WIN:
         rc, out, _ = _ps(
@@ -1014,6 +1237,31 @@ def _has_qgis_binary(root: Path) -> bool:
         return False
 
 
+def _qgis_version_from_cli(exe: Path) -> str | None:
+    """Pregunta la versión al propio QGIS de Linux (`qgis --version`)."""
+    env = dict(os.environ)
+    env["QT_QPA_PLATFORM"] = "offscreen"  # también funciona sin pantalla (SSH, CI)
+    _, out = _capture([exe, "--version"], timeout=120, env=env)
+    m = QGIS_PROCESS_RE.search(out)
+    return m.group(1) if m else None
+
+
+def _find_qgis_linux() -> list[tuple[tuple[int, ...], str | None, Path]]:
+    exe = shutil.which("qgis")
+    deb = dpkg_version("qgis")
+    if not exe and not deb:
+        return []
+    path = Path(exe or "/usr/bin/qgis")
+    if deb:
+        ver = deb_upstream_version(deb)
+    else:  # no viene de apt (compilado, conda…): se le pregunta al binario
+        key = str(path)
+        if key not in _QGIS_VER_CACHE:
+            _QGIS_VER_CACHE[key] = _qgis_version_from_cli(path)
+        ver = _QGIS_VER_CACHE[key]
+    return [(_version_tuple(ver), ver, path)]
+
+
 def find_qgis_installs(extra_roots: tuple[Path, ...] = ()
                        ) -> list[tuple[tuple[int, ...], str | None, Path]]:
     """Todas las instalaciones de QGIS con ejecutable, de mayor a menor versión.
@@ -1022,7 +1270,12 @@ def find_qgis_installs(extra_roots: tuple[Path, ...] = ()
     las de nivel usuario (OSGeo4W en el home o en la raíz elegida por el usuario,
     que es donde instala el paso 2 en modo sin-administrador). La versión se lee
     del binario, no del nombre de la carpeta.
+
+    En Linux hay como mucho una: la del sistema (paquete apt `qgis`, o un
+    `qgis` en el PATH al que se le pregunta la versión).
     """
+    if IS_LINUX:
+        return _find_qgis_linux()
     roots: list[Path] = []
     for var in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
         val = os.environ.get(var)
@@ -1142,6 +1395,44 @@ def _uv_env(cfg: Config) -> dict[str, str]:
     return env
 
 
+def uv_download() -> "manifest.Download | None":
+    """El `uv` que corresponde a este sistema, o None si no hay uno previsto."""
+    if IS_WIN:
+        return manifest.UV
+    if IS_LINUX:
+        arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(
+            platform.machine().lower(), platform.machine().lower())
+        return manifest.UV_LINUX.get(arch)
+    return None
+
+
+def _extract_uv(archive: Path, dest: Path) -> None:
+    """Saca los ejecutables de uv del ZIP (Windows) o del tar.gz (Linux).
+
+    Se escribe cada uno por su nombre, sin usar las rutas del archivo: nada
+    puede acabar fuera de `dest`.
+    """
+    dest.mkdir(parents=True, exist_ok=True)
+    if archive.name.lower().endswith(".zip"):
+        with zipfile.ZipFile(archive) as zf:
+            for member in zf.infolist():
+                name = Path(member.filename).name
+                if member.is_dir() or not name.lower().endswith(".exe"):
+                    continue
+                with zf.open(member) as src, (dest / name).open("wb") as dst:
+                    shutil.copyfileobj(src, dst)
+        return
+    with tarfile.open(archive, "r:gz") as tf:
+        for member in tf.getmembers():
+            name = Path(member.name).name
+            src = tf.extractfile(member) if member.isfile() else None
+            if src is None or name not in ("uv", "uvx"):
+                continue
+            with src, (dest / name).open("wb") as dst:
+                shutil.copyfileobj(src, dst)
+            (dest / name).chmod(0o755)
+
+
 def ensure_uv(cfg: Config, log: Logger) -> Path | None:
     """Deja `uv` en <raíz>/tools/uv y devuelve su ruta. None si falla."""
     uv = cfg.tools_dir / "uv" / ("uv.exe" if IS_WIN else "uv")
@@ -1155,24 +1446,21 @@ def ensure_uv(cfg: Config, log: Logger) -> Path | None:
                 return uv
         except (OSError, subprocess.SubprocessError):
             pass
-    if not IS_WIN:
-        log.err(T("uv.notwin"))
+    dl = uv_download()
+    if dl is None:
+        log.err(T("uv.unsupported", sys=platform.system(), arch=platform.machine()))
         return None
     try:
-        archive = fetch_verified(manifest.UV, cfg, log)
+        archive = fetch_verified(dl, cfg, log)
     except DownloadError as exc:
         log.err(str(exc))
         return None
     if archive is None:
         return None
-    uv.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(archive) as zf:
-        for member in zf.infolist():
-            name = Path(member.filename).name
-            if member.is_dir() or not name.lower().endswith(".exe"):
-                continue
-            with zf.open(member) as src, (uv.parent / name).open("wb") as dst:
-                shutil.copyfileobj(src, dst)
+    try:
+        _extract_uv(archive, uv.parent)
+    except (OSError, zipfile.BadZipFile, tarfile.TarError) as exc:
+        log.file(f"  uv: {exc}")
     if not uv.exists():
         log.err(T("uv.fail"))
         return None
@@ -1197,10 +1485,13 @@ def _python_ok(py: Path) -> bool:
 def find_managed_python(cfg: Config) -> Path | None:
     """El CPython que `uv` dejó en <raíz>/python (el más reciente), o None."""
     name = "python.exe" if IS_WIN else "bin/python3"
+    # La versión sale de la carpeta «cpython-3.12.x-…», que en Windows es la que
+    # contiene python.exe pero fuera de Windows está un nivel más arriba (bin/).
     cands = sorted(
         (p for p in cfg.python_dir.glob(f"cpython-{manifest.PYTHON_VERSION}*/{name}")
          if p.is_file()),
-        key=lambda p: _version_tuple(p.parent.name.split("-")[1]), reverse=True)
+        key=lambda p: _version_tuple(
+            p.relative_to(cfg.python_dir).parts[0].split("-")[1]), reverse=True)
     return cands[0] if cands else None
 
 
@@ -1279,15 +1570,67 @@ def step1_claude_desktop(cfg: Config, log: Logger) -> bool:
         return True
 
     if cfg.dry_run:
+        if IS_LINUX:
+            log.info(T("s1.dry_apt", keyurl=manifest.CLAUDE_APT_KEY.url,
+                       fpr=manifest.CLAUDE_APT_KEY.gpg_fingerprint,
+                       line=manifest.CLAUDE_APT_LINE, list=manifest.CLAUDE_APT_LIST,
+                       pkg=manifest.CLAUDE_APT_PACKAGE))
+            return True
         log.info(T("s1.dry", url=manifest.CLAUDE_MSIX_REDIRECT,
                    feed=manifest.CLAUDE_RELEASES_FEED))
         return True
+
+    if IS_LINUX:
+        return _install_claude_apt(cfg, log) or _claude_manual(cfg, log)
 
     # Instalación por usuario con el Setup.exe oficial: no pide administrador
     # (el MSIX sí lo pide: registra un servicio y sin él falla con 0x80073D28).
     if _install_claude_user(cfg, log):
         return True
     return _claude_manual(cfg, log)
+
+
+def _install_claude_apt(cfg: Config, log: Logger) -> bool:
+    """Linux: registra el repositorio apt de Anthropic e instala claude-desktop.
+
+    Son los pasos de la guía oficial (manifest.CLAUDE_LINUX_DOCS), con una
+    diferencia: la huella de la clave se comprueba aquí, no a ojo.
+    """
+    arch = _dpkg_arch()
+    if arch not in manifest.CLAUDE_APT_ARCHS:
+        log.warn(T("apt.arch", arch=arch or "?",
+                   ok=", ".join(manifest.CLAUDE_APT_ARCHS)))
+        return False
+    prefix = _root_prefix(cfg, log)
+    if prefix is None:
+        log.warn(T("apt.noroot"))
+        return False
+    try:
+        key = fetch_verified(manifest.CLAUDE_APT_KEY, cfg, log)
+    except DownloadError as exc:
+        log.warn(str(exc))
+        return False
+    if key is None:
+        return False
+    source = cfg.downloads_dir / Path(manifest.CLAUDE_APT_LIST).name
+    source.write_text(manifest.CLAUDE_APT_LINE + "\n", encoding="utf-8")
+    if not (_install_root_file(prefix, key, manifest.CLAUDE_APT_KEYRING, log)
+            and _install_root_file(prefix, source, manifest.CLAUDE_APT_LIST, log)):
+        return False
+    rc = _apt_get(prefix, ["update"], log, quiet=True)
+    if rc != 0:
+        log.warn(T("apt.cmdfail", cmd="apt-get update", rc=rc))
+        return False
+    log.info(T("apt.installing", pkgs=manifest.CLAUDE_APT_PACKAGE))
+    rc = _apt_get(prefix, ["install", "-y", manifest.CLAUDE_APT_PACKAGE], log,
+                  quiet=True)
+    found, ver, _ = detect_claude()
+    if rc != 0 or not found:
+        log.warn(T("s1.autofail", reason=f"apt-get rc={rc}"))
+        return False
+    cfg.status[1] = T("st.installed_apt", v=ver or "?")
+    log.ok(T("s1.ok", v=ver or "?"))
+    return True
 
 
 def _verify_claude_binary(cfg: Config, log: Logger) -> bool:
@@ -1316,6 +1659,11 @@ def _claude_update(cfg: Config, log: Logger, latest: str) -> bool:
 def _claude_refresh(cfg: Config, log: Logger, ver: str | None) -> str | None:
     """Con Claude ya instalado: compara con el canal oficial y actualiza si toca."""
     if cfg.dry_run or not detect_claude()[0]:
+        return ver
+    if IS_LINUX:
+        # El canal RELEASES es el de Windows. En Linux las versiones nuevas
+        # llegan con las actualizaciones del sistema; aquí no se fuerza nada.
+        log.info(T("s1.apt_updates"))
         return ver
     latest = claude_latest_version()
     if latest is None:
@@ -1377,14 +1725,17 @@ def _install_claude_user(cfg: Config, log: Logger) -> bool:
 def _claude_manual(cfg: Config, log: Logger) -> bool:
     """Guía la instalación manual. No detiene la cadena: los pasos 2 a 7 no
     dependen de que Claude Desktop ya esté instalado."""
-    url = manifest.CLAUDE_DOWNLOAD_PAGE
-    log.warn(T("s1.manual", url=url))
+    url = manifest.CLAUDE_LINUX_DOCS if IS_LINUX else manifest.CLAUDE_DOWNLOAD_PAGE
+    log.warn(T("s1.manual_linux" if IS_LINUX else "s1.manual", url=url))
     if not cfg.non_interactive:
-        try:
-            os.startfile(url)  # type: ignore[attr-defined]
-        except (OSError, AttributeError):
-            pass
-        _ask(T("s1.manual_wait"))
+        if IS_LINUX:
+            _ask(T("s1.manual_wait_linux"))
+        else:
+            try:
+                os.startfile(url)  # type: ignore[attr-defined]
+            except (OSError, AttributeError):
+                pass
+            _ask(T("s1.manual_wait"))
         if detect_claude()[0]:
             cfg.status[1] = T("st.installed_manual")
             log.ok(T("s1.ok", v=detect_claude()[1] or "?"))
@@ -1401,8 +1752,9 @@ def step2_qgis(cfg: Config, log: Logger) -> bool:
     if not detected[0]:
         other = detect_qgis((cfg.user_qgis_root,))
         if other[0]:
-            log.info(T("s2.other_series", v=other[1] or "?",
-                       series=manifest.QGIS_SERIES_TEXT))
+            # En Windows la 3.44 se instala al lado; en Linux apt no lo permite.
+            log.info(T("s2.other_series_linux" if IS_LINUX else "s2.other_series",
+                       v=other[1] or "?", series=manifest.QGIS_SERIES_TEXT))
     has, ver = confirm_installed("QGIS", "qgis", detected, cfg, log)
     if has and ver and not qgis_in_series(ver):
         log.warn(T("s2.not_series", v=ver, series=manifest.QGIS_SERIES_TEXT))
@@ -1415,6 +1767,10 @@ def step2_qgis(cfg: Config, log: Logger) -> bool:
         cfg.status[2] = T("st.present", v=f" (v{ver})" if ver else "")
         log.ok(T("s2.existing_ok", v=f" (v{ver})" if ver else ""))
         return True
+
+    if IS_LINUX:
+        log.info(T("s2.mode_apt"))
+        return _install_qgis_apt(cfg, log)
 
     # El MSI oficial instala a nivel máquina y EXIGE administrador; sin admin
     # se usa el instalador de red OSGeo4W con --root en la carpeta del usuario.
@@ -1447,7 +1803,7 @@ def _maybe_upgrade_qgis(cfg: Config, log: Logger, ver: str | None,
                         root: Path | None) -> str | None:
     """Con un 3.44.x ya instalado: avisa si hay un parche más nuevo y, si la
     instalación es la propia (OSGeo4W de usuario), la actualiza."""
-    if cfg.dry_run or not ver:
+    if cfg.dry_run or not ver or IS_LINUX:  # en Linux los parches llegan con apt
         return ver
     pkg = osgeo4w_ltr_version()
     if not pkg or not qgis_in_series(pkg):
@@ -1541,6 +1897,151 @@ def _install_qgis_msi(cfg: Config, log: Logger) -> bool:
         return False
     cfg.status[2] = T("st.installed_msi", v=ver)
     log.ok(T("msi.ok"))
+    return True
+
+
+QGIS_ORG_REPO_RE = re.compile(r"https?://(?:www\.)?qgis\.org/([a-z-]+)")
+
+
+def qgis_sources_text(repo: str, suite: str) -> str:
+    """Contenido de qgis.sources (formato deb822), como en la guía de qgis.org."""
+    return (f"Types: deb\nURIs: {repo}\nSuites: {suite}\n"
+            f"Architectures: {manifest.QGIS_APT_ARCH}\nComponents: main\n"
+            f"Signed-By: {manifest.QGIS_APT_KEYRING}\n")
+
+
+def qgis_repos_in_sources(texts: dict[str, str]) -> list[tuple[str, str]]:
+    """[(archivo, repositorio)] de qgis.org ya configurados en apt.
+
+    Las líneas comentadas no cuentan. El repositorio se devuelve normalizado
+    («https://qgis.org/ubuntu-ltr») para compararlo con el que se quiere.
+    """
+    found: list[tuple[str, str]] = []
+    for name, text in sorted(texts.items()):
+        for line in text.splitlines():
+            if line.lstrip().startswith("#"):
+                continue
+            for track in QGIS_ORG_REPO_RE.findall(line):
+                item = (name, f"https://qgis.org/{track}")
+                if item not in found:
+                    found.append(item)
+    return found
+
+
+def _apt_source_texts() -> dict[str, str]:
+    base = Path("/etc/apt")
+    files = [base / "sources.list"]
+    try:
+        files += [f for f in sorted((base / "sources.list.d").iterdir())
+                  if f.suffix in (".list", ".sources")]
+    except OSError:
+        pass
+    texts: dict[str, str] = {}
+    for f in files:
+        try:
+            texts[str(f)] = f.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+    return texts
+
+
+def _install_qgis_apt(cfg: Config, log: Logger) -> bool:
+    """Linux: QGIS 3.44 LTR con apt desde el repositorio LTR de qgis.org.
+
+    A diferencia de Windows, apt no permite tener dos QGIS a la vez: instalar la
+    3.44 REEMPLAZA al QGIS que hubiera. Por eso no se hace sin permiso expreso,
+    y no se toca un repositorio de QGIS de otra pista que ya esté configurado.
+    """
+    family, codename, ident = linux_distro()
+    if family is None or not codename:
+        log.err(T("apt.distro", id=ident, url=manifest.QGIS_LINUX_DOCS))
+        return False
+    repo = manifest.QGIS_APT_REPOS[family]
+    pkgs = " ".join(manifest.QGIS_APT_PACKAGES)
+    if cfg.dry_run:
+        log.info(T("s2.dry_apt", keyurl=manifest.QGIS_APT_KEY.url,
+                   fpr=manifest.QGIS_APT_KEY.gpg_fingerprint, repo=repo,
+                   suite=codename, sources=manifest.QGIS_APT_SOURCES, pkgs=pkgs))
+        log.info(T("qv.dry", series=manifest.QGIS_SERIES_TEXT))
+        return True
+    arch = _dpkg_arch()
+    if arch != manifest.QGIS_APT_ARCH:
+        log.err(T("apt.arch", arch=arch or "?", ok=manifest.QGIS_APT_ARCH))
+        return False
+    if codename not in manifest.QGIS_APT_SUITES[family]:
+        log.warn(T("apt.suite_unknown", suite=codename))
+
+    configured = qgis_repos_in_sources(_apt_source_texts())
+    other = next(((f, r) for f, r in configured if r != repo), None)
+    if other:
+        log.err(T("apt.qgis_other_repo", file=other[0], repo=other[1], want=repo))
+        return False
+
+    found, current, _ = detect_qgis()
+    if found and not qgis_in_series(current) and "qgis" not in cfg.force_install:
+        if cfg.non_interactive:
+            log.err(T("apt.qgis_replace_ni", v=current or "?",
+                      series=manifest.QGIS_SERIES_TEXT))
+            return False
+        if _ask(T("apt.qgis_replace_ask", v=current or "?",
+                  series=manifest.QGIS_SERIES_TEXT)).lower() not in YES:
+            log.info(T("ui.cancelled"))
+            return False
+
+    try:
+        free = shutil.disk_usage("/usr").free
+        if free < manifest.QGIS_MIN_FREE_BYTES:
+            log.err(T("s2.nospace", free=_human(free),
+                      need=_human(manifest.QGIS_MIN_FREE_BYTES), where="/usr"))
+            return False
+    except OSError:
+        pass
+
+    prefix = _root_prefix(cfg, log)
+    if prefix is None:
+        log.err(T("apt.noroot"))
+        log.warn(T("apt.manual_qgis", series=manifest.QGIS_SERIES_TEXT,
+                   url=manifest.QGIS_LINUX_DOCS))
+        return False
+    if configured:
+        log.ok(T("apt.qgis_repo_present", file=configured[0][0]))
+    else:
+        try:
+            key = fetch_verified(manifest.QGIS_APT_KEY, cfg, log)
+        except DownloadError as exc:
+            log.err(str(exc))
+            return False
+        if key is None:
+            return False
+        source = cfg.downloads_dir / Path(manifest.QGIS_APT_SOURCES).name
+        source.write_text(qgis_sources_text(repo, codename), encoding="utf-8")
+        if not (_install_root_file(prefix, key, manifest.QGIS_APT_KEYRING, log)
+                and _install_root_file(prefix, source, manifest.QGIS_APT_SOURCES, log)):
+            return False
+    rc = _apt_get(prefix, ["update"], log, quiet=True)
+    if rc != 0:
+        log.err(T("apt.cmdfail", cmd="apt-get update", rc=rc))
+        return False
+
+    # Lo mismo que se exige en Windows: si lo que apt va a instalar no es de la
+    # serie 3.44 (el repositorio LTR pasó a otra, o gana otro origen), no se instala.
+    candidate = apt_candidate(manifest.QGIS_APT_PACKAGES[0])
+    if not qgis_in_series(candidate):
+        log.err(T("apt.candidate_bad", v=candidate or "—",
+                  series=manifest.QGIS_SERIES_TEXT))
+        return False
+    log.info(T("apt.candidate_ok", v=candidate, series=manifest.QGIS_SERIES_TEXT))
+    log.info(T("apt.installing", pkgs=pkgs))
+    rc = _apt_get(prefix, ["install", "-y", *manifest.QGIS_APT_PACKAGES], log,
+                  quiet=True)
+    if rc != 0:
+        log.err(T("apt.cmdfail", cmd="apt-get install " + pkgs, rc=rc))
+        return False
+    _QGIS_VER_CACHE.clear()
+    found, ver, path = detect_qgis()
+    if not _confirm_series(cfg, log, ver if found else None, path or Path("/usr/bin/qgis")):
+        return False
+    cfg.status[2] = T("st.installed_apt", v=ver)
     return True
 
 
@@ -1964,7 +2465,8 @@ def step6_configure_claude(cfg: Config, log: Logger) -> bool:
     paths = cfg.claude_config_paths()
     if cfg.dry_run:
         entry = entry or {
-            "command": str(cfg.python_dir / "cpython-3.12.x" / "python.exe"),
+            "command": str(cfg.python_dir / "cpython-3.12.x"
+                           / ("python.exe" if IS_WIN else "bin/python3")),
             "args": ["-I", str(cfg.launcher)]}
         for p in paths:
             log.info(T("s6.dry", path=p))
@@ -2123,6 +2625,9 @@ def _verify_claude(cfg: Config, log: Logger) -> bool:
     found, ver, loc = detect_claude()
     if not found:
         log.warn(T("s7.claude_missing"))  # el pendiente ya consta en el resumen
+        return True
+    if IS_LINUX:  # apt ya verificó el paquete con la clave de Anthropic
+        log.ok(T("s7.claude_ok", v=ver or "?", loc=loc))
         return True
     ok = True
     sq_ver, folder = claude_squirrel_install()
@@ -2396,14 +2901,15 @@ def _run(cfg: Config, log: Logger, args: argparse.Namespace) -> int:
 
     log.info(T("ui.root", v=cfg.base_dir))
     log.info(T("ui.profile", v=cfg.qgis_profile))
-    log.info(T("ui.qgismode", v=cfg.qgis_install,
-               extra=(T("ui.qgismode_user") if cfg.qgis_install == "user" else "")))
+    log.info(T("ui.qgismode", v="apt" if IS_LINUX else cfg.qgis_install,
+               extra=(T("ui.qgismode_user")
+                      if cfg.qgis_install == "user" and not IS_LINUX else "")))
     log.info(T("ui.steps", v=sorted(cfg.steps)))
     log.info(T("ui.lang"))
     log.info(T("ui.mode", v=T("ui.mode_dry") if cfg.dry_run else T("ui.mode_real")))
     if cfg.skip_signature:
         log.warn(T("ui.sigoff"))
-    if not IS_WIN and not cfg.dry_run:
+    if not (IS_WIN or IS_LINUX) and not cfg.dry_run:
         log.err(T("ui.notwin"))
         return 1
 

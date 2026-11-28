@@ -68,10 +68,96 @@ MSG: dict[str, dict[str, str]] = {
     "uv.present": {"es": "uv {v} ya está en la carpeta de herramientas.",
                    "pt": "uv {v} já está na pasta de ferramentas."},
     "uv.ready": {"es": "uv listo en {path}", "pt": "uv pronto em {path}"},
-    "uv.fail": {"es": "El ZIP de uv no contenía uv.exe.",
-                "pt": "O ZIP do uv não continha uv.exe."},
-    "uv.notwin": {"es": "La descarga automática de uv solo está prevista para Windows.",
-                  "pt": "O download automático do uv só está previsto para Windows."},
+    "uv.fail": {"es": "El archivo descargado de uv no contenía su ejecutable.",
+                "pt": "O arquivo baixado do uv não continha o executável."},
+    "uv.unsupported": {"es": "No hay un uv previsto para este sistema ({sys} {arch}).",
+                       "pt": "Não há um uv previsto para este sistema ({sys} {arch})."},
+    # ── Linux: apt, sudo y claves GPG ────────────────────────────────────
+    "gpg.missing": {"es": "No encuentro `gpg` para comprobar la clave del repositorio. "
+                          "Instálalo con: sudo apt install gnupg",
+                    "pt": "Não encontrei o `gpg` para verificar a chave do repositório. "
+                          "Instale com: sudo apt install gnupg"},
+    "gpg.ok": {"es": "Huella GPG verificada: {fpr}",
+               "pt": "Impressão digital GPG verificada: {fpr}"},
+    "gpg.bad": {"es": "La clave descargada NO tiene la huella esperada. "
+                      "esperada={e} obtenida={a}",
+                "pt": "A chave baixada NÃO tem a impressão digital esperada. "
+                      "esperada={e} obtida={a}"},
+    "apt.sudo": {"es": "Se usará sudo para instalar con apt; puede pedirte tu contraseña.",
+                 "pt": "Será usado sudo para instalar com apt; ele pode pedir sua senha."},
+    "apt.noroot": {"es": "No puedo instalar paquetes: no soy root y no hay un sudo que "
+                         "pueda usar (en modo no interactivo tiene que ser sin contraseña).",
+                   "pt": "Não posso instalar pacotes: não sou root e não há um sudo que "
+                         "eu possa usar (no modo não interativo precisa ser sem senha)."},
+    "apt.arch": {"es": "Arquitectura {arch}: el repositorio oficial solo publica {ok}.",
+                 "pt": "Arquitetura {arch}: o repositório oficial só publica {ok}."},
+    "apt.cmdfail": {"es": "Falló «{cmd}» (código {rc}). El detalle está en el log.",
+                    "pt": "Falhou «{cmd}» (código {rc}). O detalhe está no log."},
+    "apt.installing": {"es": "Instalando con apt: {pkgs} (puede tardar varios minutos)…",
+                       "pt": "Instalando com apt: {pkgs} (pode levar vários minutos)…"},
+    "apt.distro": {"es": "Esta distribución ({id}) no es Ubuntu ni Debian (ni derivada): "
+                         "aquí QGIS no se instala solo. Guía oficial: {url}",
+                   "pt": "Esta distribuição ({id}) não é Ubuntu nem Debian (nem derivada): "
+                         "aqui o QGIS não é instalado automaticamente. Guia oficial: {url}"},
+    "apt.suite_unknown": {"es": "«{suite}» no está en la lista de versiones para las que "
+                                "qgis.org publica paquetes; lo intento igual.",
+                          "pt": "«{suite}» não está na lista de versões para as quais o "
+                                "qgis.org publica pacotes; vou tentar mesmo assim."},
+    "apt.qgis_other_repo": {"es": "En {file} ya hay configurado otro repositorio de QGIS "
+                                  "({repo}), que no es el LTR. No lo toco: cámbialo a {want} "
+                                  "o quítalo, y repite el paso 2.",
+                            "pt": "Em {file} já existe outro repositório do QGIS configurado "
+                                  "({repo}), que não é o LTR. Não vou mexer: troque por {want} "
+                                  "ou remova, e repita o passo 2."},
+    "apt.qgis_repo_present": {"es": "El repositorio LTR de qgis.org ya estaba configurado ({file}).",
+                              "pt": "O repositório LTR do qgis.org já estava configurado ({file})."},
+    "apt.qgis_replace_ni": {"es": "Hay un QGIS {v} instalado y en Linux no pueden convivir dos: "
+                                  "instalar la serie {series} LTR lo REEMPLAZA. No lo hago sin "
+                                  "permiso; si es lo que quieres, repite con --force-install qgis.",
+                            "pt": "Há um QGIS {v} instalado e no Linux não podem coexistir dois: "
+                                  "instalar a série {series} LTR o SUBSTITUI. Não faço isso sem "
+                                  "permissão; se é o que você quer, repita com --force-install qgis."},
+    "apt.qgis_replace_ask": {"es": "  Hay un QGIS {v}; instalar la serie {series} LTR lo "
+                                   "REEMPLAZA. ¿Continuar? [s/N]: ",
+                             "pt": "  Há um QGIS {v}; instalar a série {series} LTR o "
+                                   "SUBSTITUI. Continuar? [s/N]: "},
+    "apt.candidate_bad": {"es": "apt instalaría QGIS {v}, que no es de la serie {series} LTR: "
+                                "no se instala.",
+                          "pt": "o apt instalaria o QGIS {v}, que não é da série {series} LTR: "
+                                "não será instalado."},
+    "apt.candidate_ok": {"es": "apt ofrece QGIS {v} (serie {series} LTR).",
+                         "pt": "o apt oferece o QGIS {v} (série {series} LTR)."},
+    "apt.manual_qgis": {"es": "Instala QGIS {series} LTR a mano siguiendo {url} y repite "
+                              "con --steps 2-7.",
+                        "pt": "Instale o QGIS {series} LTR manualmente seguindo {url} e "
+                              "repita com --steps 2-7."},
+    "st.installed_apt": {"es": "instalado (apt) v{v}", "pt": "instalado (apt) v{v}"},
+    "s1.dry_apt": {"es": "[dry-run] descargaría la clave {keyurl}, comprobaría que su huella "
+                         "GPG es {fpr}, registraría «{line}» en {list} e instalaría el "
+                         "paquete {pkg} con apt-get (necesita sudo).",
+                   "pt": "[dry-run] baixaria a chave {keyurl}, verificaria que sua impressão "
+                         "digital GPG é {fpr}, registraria «{line}» em {list} e instalaria o "
+                         "pacote {pkg} com apt-get (precisa de sudo)."},
+    "s1.apt_updates": {"es": "En Linux, Claude Desktop se actualiza con el sistema "
+                             "(sudo apt update && sudo apt upgrade).",
+                       "pt": "No Linux, o Claude Desktop é atualizado com o sistema "
+                             "(sudo apt update && sudo apt upgrade)."},
+    "s1.manual_linux": {"es": "Instala Claude Desktop a mano siguiendo {url} (son tres "
+                              "comandos de apt). El resto de pasos continúa.",
+                        "pt": "Instale o Claude Desktop manualmente seguindo {url} (são três "
+                              "comandos do apt). Os demais passos continuam."},
+    "s1.manual_wait_linux": {"es": "  Cuando termines de instalarlo, pulsa Enter (o Enter "
+                                   "ahora para dejarlo para después): ",
+                             "pt": "  Quando terminar de instalar, pressione Enter (ou Enter "
+                                   "agora para deixar para depois): "},
+    "s2.mode_apt": {"es": "Linux → instalación con apt desde el repositorio LTR de qgis.org.",
+                    "pt": "Linux → instalação com apt a partir do repositório LTR do qgis.org."},
+    "s2.dry_apt": {"es": "[dry-run] descargaría la clave {keyurl}, comprobaría que su huella "
+                         "GPG es {fpr}, registraría {repo} ({suite}) en {sources} e "
+                         "instalaría con apt-get: {pkgs} (necesita sudo).",
+                   "pt": "[dry-run] baixaria a chave {keyurl}, verificaria que sua impressão "
+                         "digital GPG é {fpr}, registraria {repo} ({suite}) em {sources} e "
+                         "instalaria com apt-get: {pkgs} (precisa de sudo)."},
     # ── estados (aparecen en el RESUMEN) ─────────────────────────────────
     "st.present": {"es": "ya presente{v}", "pt": "já presente{v}"},
     "st.installed_manual": {"es": "instalado a mano", "pt": "instalado manualmente"},
@@ -211,6 +297,10 @@ MSG: dict[str, dict[str, str]] = {
                               "{series} LTR: se instalará aparte, sin tocar el otro.",
                         "pt": "Há um QGIS {v}, mas este instalador garante a série {series} "
                               "LTR: ela será instalada à parte, sem mexer no outro."},
+    "s2.other_series_linux": {"es": "Hay un QGIS {v}, pero este instalador garantiza "
+                                    "la serie {series} LTR.",
+                              "pt": "Há um QGIS {v}, mas este instalador garante a "
+                                    "série {series} LTR."},
     "s2.not_series": {"es": "Indicaste QGIS {v}, que no es de la serie {series} LTR: se "
                             "instalará la {series}.",
                       "pt": "Você indicou o QGIS {v}, que não é da série {series} LTR: a "
@@ -462,10 +552,10 @@ MSG: dict[str, dict[str, str]] = {
     "ui.mode_real": {"es": "real", "pt": "real"},
     "ui.sigoff": {"es": "Verificación de firma DESACTIVADA.",
                   "pt": "Verificação de assinatura DESATIVADA."},
-    "ui.notwin": {"es": "Este instalador solo funciona en Windows (fuera de Windows "
-                        "solo admite --dry-run).",
-                  "pt": "Este instalador só funciona no Windows (fora do Windows só "
-                        "aceita --dry-run)."},
+    "ui.notwin": {"es": "Este instalador funciona en Windows y en Linux (Ubuntu / "
+                        "Debian); en otros sistemas solo admite --dry-run.",
+                  "pt": "Este instalador funciona no Windows e no Linux (Ubuntu / "
+                        "Debian); em outros sistemas só aceita --dry-run."},
     "ui.continue": {"es": "\n¿Continuar? [S/n]: ", "pt": "\nContinuar? [S/n]: "},
     "ui.cancelled": {"es": "Cancelado por el usuario.", "pt": "Cancelado pelo usuário."},
     "ui.interrupted": {"es": "Interrumpido por el usuario.",
@@ -535,10 +625,12 @@ MSG: dict[str, dict[str, str]] = {
                 "pt": "Instala mesmo que já seja detectado. Lista: claude,qgis."},
     "h.qgisinstall": {"es": "Cómo instalar QGIS si falta: 'msi' (estándar, requiere "
                             "administrador), 'user' (en tu carpeta, SIN administrador), "
-                            "'auto' (detecta permisos; por defecto).",
+                            "'auto' (detecta permisos; por defecto). Solo Windows: "
+                            "en Linux siempre se instala con apt.",
                       "pt": "Como instalar o QGIS se estiver faltando: 'msi' (padrão, "
                             "requer administrador), 'user' (na sua pasta, SEM "
-                            "administrador), 'auto' (detecta permissões; padrão)."},
+                            "administrador), 'auto' (detecta permissões; padrão). "
+                            "Só Windows: no Linux a instalação é sempre com apt."},
     "h.noninteractive": {"es": "Sin preguntas (usa --base-dir o la carpeta por defecto).",
                          "pt": "Sem perguntas (usa --base-dir ou a pasta padrão)."},
     "h.dryrun": {"es": "Muestra el plan sin descargar ni instalar nada.",
