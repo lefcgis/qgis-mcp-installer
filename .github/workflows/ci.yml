@@ -93,7 +93,10 @@ jobs:
   # Lo mismo en Ubuntu limpio, con el python3 que trae el sistema (3.10 en
   # 22.04, 3.12 en 24.04): pruebas, plan en seco e instalación REAL de los pasos
   # 3 a 7. HOME apunta a una carpeta temporal para partir sin perfil de QGIS ni
-  # configuración de Claude.
+  # configuración de Claude. El runner define XDG_CONFIG_HOME=/home/runner/.config
+  # y el instalador lo respeta (como hace la aplicación), así que se fijan
+  # también las variables XDG: sin eso la config de Claude se escribe fuera de
+  # la carpeta temporal y la comprobación de abajo no la encuentra.
   test-linux:
     strategy:
       fail-fast: false
@@ -114,6 +117,7 @@ jobs:
       - name: Instalación real, pasos 3-7 (dos veces, debe ser idempotente)
         run: |
           export HOME="$RUNNER_TEMP/home" && mkdir -p "$HOME"
+          export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share"
           for i in 1 2; do
             python3 etl_installer.py --non-interactive --base-dir "$RUNNER_TEMP/qm run" --steps 3-7 --assume-installed claude,qgis
           done
@@ -123,8 +127,12 @@ jobs:
       - name: Desinstalar
         run: |
           export HOME="$RUNNER_TEMP/home"
+          export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share"
           python3 etl_installer.py --non-interactive --base-dir "$RUNNER_TEMP/qm run" --uninstall
           test ! -e "$HOME/.local/share/QGIS/QGIS3/profiles/default/python/plugins/qgis_mcp_plugin"
+          if grep -q '"qgis"' "$HOME/.config/Claude/claude_desktop_config.json"; then
+            echo "La entrada qgis sigue en la config de Claude"; exit 1
+          fi
 
       - name: Guardar los logs
         if: always()
