@@ -26,6 +26,20 @@ import etl_installer as etl  # noqa: E402
 import manifest  # noqa: E402
 from messages import MSG  # noqa: E402
 
+# Estas pruebas cubren la lógica de Windows y tienen que pasar en cualquier
+# sistema: se fija la plataforma para que en Linux no tomen la rama de Linux
+# (esa se prueba en tests/test_linux.py).
+_PLATAFORMA = mock.patch.object(etl, "IS_LINUX", False)
+
+
+def setUpModule():
+    _PLATAFORMA.start()
+
+
+def tearDownModule():
+    _PLATAFORMA.stop()
+
+
 
 class Mensajes(unittest.TestCase):
     def test_cada_clave_tiene_es_y_pt_con_los_mismos_marcadores(self):
@@ -308,7 +322,7 @@ class Rutas(unittest.TestCase):
 
 class Manifiesto(unittest.TestCase):
     def test_descargas_por_https_y_claves_unicas(self):
-        self.assertEqual(len(manifest.DOWNLOADS), 6)
+        self.assertEqual(len(manifest.DOWNLOADS), 10)
         for dl in manifest.DOWNLOADS.values():
             self.assertTrue(dl.url.startswith("https://"), dl.key)
             self.assertTrue(dl.filename, dl.key)
@@ -319,6 +333,18 @@ class Manifiesto(unittest.TestCase):
             self.assertTrue(dl.expected_publisher_contains or dl.sha256, key)
         self.assertRegex(manifest.UV.sha256 or "", r"^[0-9a-f]{64}$")
         self.assertIn(manifest.UV_VERSION, manifest.UV.url)
+
+    def test_en_linux_uv_lleva_hash_y_las_claves_apt_llevan_huella(self):
+        self.assertEqual(set(manifest.UV_LINUX), {"x86_64", "aarch64"})
+        for arch, dl in manifest.UV_LINUX.items():
+            self.assertRegex(dl.sha256 or "", r"^[0-9a-f]{64}$", arch)
+            self.assertIn(manifest.UV_VERSION, dl.url)
+            self.assertIn(arch, dl.url)
+        for dl in (manifest.CLAUDE_APT_KEY, manifest.QGIS_APT_KEY):
+            self.assertRegex(dl.gpg_fingerprint or "", r"^[0-9A-F]{40}$", dl.key)
+        self.assertIn(manifest.CLAUDE_APT_KEYRING, manifest.CLAUDE_APT_LINE)
+        for repo in manifest.QGIS_APT_REPOS.values():
+            self.assertTrue(repo.startswith("https://qgis.org/") and repo.endswith("-ltr"))
 
 
 class Arranque(unittest.TestCase):

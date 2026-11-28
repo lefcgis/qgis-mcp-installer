@@ -1,5 +1,42 @@
 # Cambios
 
+## Sin publicar — soporte para Linux (Ubuntu / Debian)
+
+Hasta la 2.1.0 el instalador solo funcionaba en Windows: fuera de Windows se
+negaba a instalar y el plan en seco mostraba el plan de Windows.
+
+### Nuevo
+
+- **Pasos 3 a 7 en Linux.** `uv` para Linux (x86_64 y aarch64, SHA-256 fijado),
+  perfiles de QGIS en `~/.local/share/QGIS` y configuración de Claude en
+  `~/.config/Claude` (se respetan `XDG_DATA_HOME` y `XDG_CONFIG_HOME`).
+- **Paso 1 en Linux:** Claude Desktop con `apt` desde el repositorio oficial de
+  Anthropic. Sin root ni sudo utilizable queda pendiente con la guía oficial,
+  como en Windows, y la cadena sigue.
+- **Paso 2 en Linux:** QGIS 3.44 LTR con `apt` desde el repositorio LTR de
+  qgis.org. Antes de instalar se exige que lo que apt va a instalar sea 3.44.x.
+  No reemplaza un QGIS de otra serie sin permiso (`--force-install qgis` o
+  confirmación) ni toca un repositorio de qgis.org de otra pista.
+- **Huella GPG fijada** (`manifest.py`) para las claves de ambos repositorios;
+  `--skip-signature` no la omite.
+- Detección en Linux de QGIS y Claude Desktop instalados (`dpkg`) y abiertos
+  (`/proc`).
+- CI: job `test-linux` (Ubuntu 22.04 y 24.04) y, a pedido, `full-linux`, que
+  instala de verdad Claude Desktop y QGIS con apt.
+
+### Errores corregidos
+
+- `find_managed_python` fallaba con `IndexError` fuera de Windows: leía la
+  versión de la carpeta `bin` en vez de `cpython-3.12.x-…`.
+- El plan en seco fuera de Windows mostraba `Setup.exe`, `msiexec` y rutas
+  `AppData`.
+
+### Pendiente de probar
+
+Los pasos 1 y 2 reales (apt contra los repositorios de Anthropic y qgis.org) no
+se han ejecutado todavía: ver `TESTING.md`. Lánzalos con el job `full-linux`
+antes de publicar un release.
+
 ## 2.1.0 — 2026-11-18
 
 Corrección pedida tras la 2.0.0: el instalador tiene que dejar instalada **la

@@ -1,8 +1,9 @@
 # Pruebas
 
-Este documento tiene tres partes: **cómo probar el instalador en un equipo nuevo**
-(lo que hay que hacer), **qué se probó en la versión 2.1.0** (la vigente) y, como
-historial, **qué se probó en la 2.0.0**.
+Este documento tiene cuatro partes: **cómo probar el instalador en un equipo nuevo**
+(lo que hay que hacer), **qué se probó en la versión 2.1.0** (la vigente), como
+historial, **qué se probó en la 2.0.0** y, al final, **qué se probó del soporte
+para Linux** (todavía sin publicar).
 
 ## Parte 1 — Probarlo en un equipo nuevo
 
@@ -249,3 +250,61 @@ anterior (2026-08-31, mismo equipo):
   archivo y puede variar; por eso existe `instalar.cmd`.
 
 La prueba en un equipo nuevo (Parte 1) existe para cubrir justo estos huecos.
+
+## Parte 4 — Soporte para Linux (sin publicar): qué se probó el 2026-11-28
+
+Equipo de prueba: un contenedor **Ubuntu 24.04.5 LTS (noble), x86_64**, sin
+escritorio, sin QGIS ni Claude Desktop. Su red solo dejaba salir a GitHub
+(releases), PyPI y los repositorios de Ubuntu: **no llegaba a
+`downloads.claude.ai` ni a `qgis.org`**, y eso marca el límite de lo probado.
+
+### Las tres pruebas
+
+| # | Prueba | Resultado |
+|---|---|---|
+| 1 | **Pruebas unitarias** (`python -m unittest discover -s tests`) con Python 3.10.20, 3.12.3 y 3.13.18 | 84 de 84 en los tres (30 nuevas en `tests/test_linux.py`) |
+| 2 | **Plan en seco** de los 7 pasos, en español y en portugués | Código 0; muestra apt, las huellas GPG y rutas de Linux; ninguna mención a `.exe`, `msiexec` ni `AppData`; no crea nada en disco |
+| 3 | **Instalación real de los pasos 3 a 7** como usuario sin root, carpeta raíz con espacio, `--assume-installed claude,qgis` | Código 0: `uv` 0.13.7 descargado con SHA-256 verificado, CPython 3.12.16 propio, servidor instalado, plugin en `~/.local/share/QGIS/QGIS3/profiles/default`, config en `~/.config/Claude` y **el servidor MCP responde (102 herramientas)**. Repetida: código 0, sin tocar la configuración ni crear respaldos. `--uninstall`: quita el plugin y la entrada `qgis` |
+
+En la prueba 3 el ZIP del fork no se pudo bajar de
+`github.com/lefcgis/qgis-mcp/archive/…` (el proxy del contenedor lo rechazaba con
+403; `git clone` sí funcionaba). Se usó el mismo contenido, generado con
+`git archive` del commit `d8dfb72` y pasado con `--plugin-url file://…`. La
+descarga del ZIP por https en Linux queda cubierta por el job `test-linux`.
+
+### Además, con un QGIS real
+
+Para no dejar las rutas de Linux como suposición se instaló el QGIS que trae
+Ubuntu (`3.34.4`, de «universe») y se abrió con `xvfb-run`:
+
+- QGIS **cargó el plugin** desde `~/.local/share/QGIS/QGIS3/profiles/default` y,
+  con `--autostart`, abrió el puerto 9876.
+- A través del servidor MCP instalado (lanzado con el `command` y `args` del
+  config de Claude): `ping` → `{"pong": true}` y `get_qgis_info` →
+  `3.34.4-Prizren`.
+- Detección: `detect_qgis` → 3.34.4 (por `dpkg` y por `qgis --version`);
+  `qgis_running` → verdadero con QGIS abierto (el proceso se llama `qgis.bin`).
+- El paso 2 **se negó a reemplazar** ese 3.34 en modo no interactivo y el paso 7
+  lo rechazó por no ser 3.44, que es lo esperado.
+- La verificación de huella GPG se ejecutó con `gpg` 2.4.4 real sobre claves del
+  sistema (ASCII y binaria): acepta la huella correcta y rechaza una distinta o
+  un archivo que no es una clave.
+- Pasos 1 y 2 sin root ni sudo: no ejecutan ni escriben nada y lo dicen.
+
+### Lo que NO se probó (y por qué)
+
+- **Pasos 1 y 2 reales**: registrar los repositorios de Anthropic y de qgis.org
+  e instalar `claude-desktop` y `qgis` con apt. El contenedor no llegaba a esos
+  servidores. La secuencia de comandos está cubierta con simulación
+  (`tests/test_linux.py`), pero **nunca se ha ejecutado contra los
+  repositorios reales**. Para probarlo: Actions → ci → Run workflow → `full`
+  (job `full-linux`), o una máquina Ubuntu con `sudo`.
+- **Las huellas GPG contra las claves reales.** Están copiadas de la
+  documentación oficial de cada proyecto, no comprobadas con el archivo
+  descargado. Si alguna no coincide, el paso falla sin instalar nada.
+- **QGIS 3.44** en Linux: el QGIS real de la prueba fue un 3.34.
+- **Claude Desktop para Linux**: que lea `~/.config/Claude/claude_desktop_config.json`
+  y muestre las herramientas. La ruta es la convención de la aplicación en
+  Linux, pero no se verificó con la aplicación instalada.
+- Ubuntu 22.04, Debian, derivadas (Mint, Pop!_OS) y arm64: solo por simulación.
+- `sudo` interactivo con contraseña.
